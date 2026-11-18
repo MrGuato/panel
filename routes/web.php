@@ -71,6 +71,7 @@ use App\Http\Controllers\PublicStatusController;
 use App\Http\Controllers\RobotsTxtController;
 use App\Http\Controllers\SavedViewController;
 use App\Http\Controllers\SearchController;
+use App\Http\Controllers\SecurityController;
 use App\Http\Controllers\ServiceController;
 use App\Http\Controllers\ServiceDetectController;
 use App\Http\Controllers\ServiceGroupController;
@@ -519,6 +520,7 @@ Route::domain(Dashboard::host())
         Route::post('container-images/check', [ContainerImageController::class, 'check'])->middleware('throttle:6,1')->name('workspace.container-images.check');
         Route::get('container-images/{image}/vulnerabilities', [ContainerImageController::class, 'vulnerabilities'])->withoutScopedBindings()->name('workspace.container-images.vulnerabilities');
         Route::get('updates', [UpdatesController::class, 'index'])->name('workspace.updates.index');
+        Route::get('security', [SecurityController::class, 'index'])->name('workspace.security.index');
         Route::post('updates/check', [UpdatesController::class, 'check'])->middleware('throttle:6,1')->name('workspace.updates.check');
         Route::post('updates/holds', [UpdatesController::class, 'hold'])->middleware('throttle:20,1')->name('workspace.updates.holds');
         Route::post('updates/rollouts', [UpdatesController::class, 'storeRollout'])->middleware('throttle:10,1')->name('workspace.updates.rollouts.store');
