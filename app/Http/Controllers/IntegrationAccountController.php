@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Activity;
+use App\Models\AppElasticNode;
+use App\Models\AppLoadBalancer;
 use App\Models\Integration;
 use App\Models\IntegrationDnsRecord;
 use App\Models\IntegrationOperation;
@@ -23,6 +25,10 @@ use App\Support\Integrations\IntegrationCatalogue;
 use App\Support\Integrations\IntegrationFailed;
 use App\Support\Integrations\IntegrationProviders;
 use App\Support\Integrations\KeepsCredentials;
+use App\Support\Integrations\Netbird\NetbirdDevices;
+use App\Support\Integrations\Netbird\NetbirdProvider;
+use App\Support\Integrations\OpenBao\OpenBaoProvider;
+use App\Support\Integrations\OpenBao\SecretReferences;
 use App\Support\Integrations\Provider;
 use App\Support\Integrations\Servers\ChoosesRegions;
 use App\Support\Integrations\Servers\CloudRegions;
@@ -61,6 +67,7 @@ class IntegrationAccountController extends Controller
                 'logo' => $entry['logo'] ?? $provider->key(),
                 'label' => $integration->label,
                 'status' => $integration->status,
+                'attention' => $provider->attention($integration) !== null,
                 'summary' => $provider->summary($integration),
                 'facts' => $provider->facts($integration),
                 'lastCheckedAt' => $integration->last_checked_at?->toIso8601String(),
@@ -80,7 +87,14 @@ class IntegrationAccountController extends Controller
             'projects' => $provider instanceof HostsRepositories ? Inertia::defer(fn () => $provider->projects($integration)) : null,
             'regions' => $provider instanceof ChoosesRegions ? Inertia::defer(fn () => CloudRegions::props($integration, $provider)) : null,
             'tailscale' => $provider instanceof TailscaleProvider ? Inertia::defer(fn () => app(TailscaleDevices::class)->accountProps($integration)) : null,
+            'netbird' => $provider instanceof NetbirdProvider ? Inertia::defer(fn () => app(NetbirdDevices::class)->accountProps($integration)) : null,
             'dockerHub' => $provider instanceof DockerHubProvider ? Inertia::defer(fn () => app(DockerHubApps::class)->accountProps($integration)) : null,
+            'openBaoPaths' => $provider instanceof OpenBaoProvider ? [
+                'paths' => SecretReferences::allowedPaths($integration),
+                'stale' => SecretReferences::stalePaths($integration),
+                'mount' => (string) ($integration->meta['mount'] ?? ''),
+                'kv' => (int) ($integration->meta['kv'] ?? 2) === 1 ? 1 : 2,
+            ] : null,
             'account' => $provider instanceof HasAccountPage ? Inertia::defer(fn () => $provider->accountPage($integration)) : null,
             'operations' => $integration->operations()->latest('id')->limit(8)->get()
                 ->map(fn (IntegrationOperation $op) => ServerOperations::props($op))->all(),
@@ -241,6 +255,14 @@ class IntegrationAccountController extends Controller
         ));
         if (($this->dependents($integration) !== [] || $chosen !== []) && $request->string('confirm')->trim()->toString() !== $integration->label) {
             throw ValidationException::withMessages(['confirm' => __('Type :name to disconnect it.', ['name' => $integration->label])]);
+        }
+
+        // Its credentials are the only way to delete what it made for apps:
+        // disconnecting would leave those servers billing, untracked.
+        $billed = AppElasticNode::query()->where('integration_id', $integration->id)->whereIn('state', AppElasticNode::ACTIVE)->count()
+            + AppLoadBalancer::query()->where('integration_id', $integration->id)->count();
+        if ($billed > 0) {
+            throw ValidationException::withMessages(['confirm' => (string) trans_choice('This account still runs :count cloud worker or load balancer for an app. Turn it off in the app’s Scaling tab first, so it’s deleted.|This account still runs :count cloud workers or load balancers for apps. Turn them off in the apps’ Scaling tabs first, so they’re deleted.', $billed, ['count' => $billed])]);
         }
 
         $machines = $integration->servers()->whereNotNull('machine_id')->count();

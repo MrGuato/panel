@@ -1,3 +1,4 @@
+import type { Tag } from '@/components/tags/tags';
 import { trans } from 'laravel-vue-i18n';
 import type { Tone } from '@/lib/jobStatus';
 import { failIfBad } from '@/lib/errors';
@@ -10,6 +11,7 @@ export type UpdatesSummary = {
     total: number;
     unchecked: number;
     rebootRequired: number;
+    restartNeeded: number;
     held: number;
     checkedAt: string | null;
     newestCheck: string | null;
@@ -59,10 +61,11 @@ export type UpdatesMachine = {
     release: string;
     online: boolean;
     connection: 'demo' | 'connecting' | 'online' | 'degraded' | 'offline';
-    groupId: number | null;
+    tagIds: number[];
     updates: number;
     security: number;
     rebootRequired: boolean;
+    staleServices: number;
     checkedAt: string | null;
     complete: boolean;
     held: string[];
@@ -128,6 +131,10 @@ export type RolloutTarget = {
     state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
     outcome: string | null;
     installed: { name: string; version: string | null }[];
+    /** Before its turn: services the install may restart. After: what it may have restarted. */
+    mayRestart?: string[];
+    /** Left out, as they may restart a service the machine protects. */
+    heldBack?: { name: string; security: boolean; units: string[] }[];
     jobId: string | null;
     rebootJobId: string | null;
     startedAt: string | null;
@@ -136,11 +143,8 @@ export type RolloutTarget = {
 
 export type RolloutDetail = Rollout & { machines: RolloutTarget[] };
 
-export type MachineGroupChoice = {
-    id: number;
-    name: string;
-    machineIds: number[];
-};
+/** A tag with the machines that have it, for picking rollout targets. */
+export type TagChoice = Tag & { machineIds: number[] };
 
 export function rolloutStatus(rollout: Rollout): {
     label: string;
@@ -251,7 +255,7 @@ function csrf(): string {
 }
 
 export async function sendJson<T>(
-    method: 'GET' | 'POST' | 'DELETE',
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
     url: string,
     body?: object,
 ): Promise<T> {

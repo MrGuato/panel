@@ -19,7 +19,10 @@ use App\Support\Audit\NotAudited;
 use App\Support\Edition;
 use App\Support\Extensions\Extensions;
 use App\Support\GitHub\GitHubApp;
+use App\Support\Health\PanelHealth;
+use App\Support\Mail\MailHealth;
 use App\Support\Monitors\AlertKinds;
+use App\Support\Updates\PanelBackups;
 use App\Support\Updates\PanelUpdates;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Http\RedirectResponse;
@@ -64,6 +67,10 @@ class WorkspaceSettingsController extends Controller
                 'fromEnvironment' => GitHubApp::fromEnvironment(),
             ] : null,
             'panelUpdate' => fn () => Edition::installAdmin($request->user(), $workspace) ? PanelUpdates::props() : null,
+            'mailHealth' => fn () => Edition::installAdmin($request->user(), $workspace) ? MailHealth::props() : null,
+            'waitingAccounts' => fn () => Edition::installAdmin($request->user(), $workspace) ? AccountVerificationController::waiting() : null,
+            'panelBackups' => fn () => PanelBackupController::visible($request, $workspace) ? PanelBackups::props() : null,
+            'panelHealth' => fn () => Edition::installAdmin($request->user(), $workspace) ? PanelHealth::props() : null,
         ]);
     }
 

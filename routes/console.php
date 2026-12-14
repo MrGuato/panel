@@ -1,5 +1,6 @@
 <?php
 
+use App\Jobs\Serverless\CheckServerlessDomains;
 use App\Models\ChatPost;
 use App\Support\Edition;
 use App\Support\InstallPing;
@@ -21,6 +22,9 @@ Schedule::command('logs:prune')->hourly()->withoutOverlapping();
 Schedule::command('traffic:roll-up')->everyTenMinutes()->withoutOverlapping(10);
 Schedule::command('logs:flush-buffers')->everyMinute()->withoutOverlapping(5);
 Schedule::command('view-as:close-stale')->everyFiveMinutes()->withoutOverlapping();
+Schedule::command('imports:tidy')->everyFiveMinutes()->withoutOverlapping();
+// Serverless apps' custom domains on AWS: a certificate ACM has issued goes on CloudFront.
+Schedule::job(new CheckServerlessDomains)->everyTwoMinutes()->name('serverless-domains')->withoutOverlapping(10);
 Schedule::command('monitors:run')->everyThirtySeconds()->withoutOverlapping(5)->runInBackground();
 Schedule::command('monitors:run --prune')->dailyAt('03:17')->withoutOverlapping();
 Schedule::command('model:prune', ['--model' => [ChatPost::class]])->dailyAt('03:29')->withoutOverlapping();
@@ -44,11 +48,14 @@ Schedule::command('plans:end-grace')->hourly()->withoutOverlapping();
 Schedule::command('deploy-sources:prune')->hourly()->withoutOverlapping();
 Schedule::command('deploys:release-waiting')->everyMinute()->withoutOverlapping(5);
 Schedule::command('apps:run-schedules')->everyMinute()->withoutOverlapping(5)->onOneServer();
+Schedule::command('apps:autoscale')->everyMinute()->withoutOverlapping(5)->onOneServer();
+Schedule::command('apps:cloud-cleanup')->everyMinute()->withoutOverlapping(10)->onOneServer();
 Schedule::command('ssh-access:end')->everyMinute()->withoutOverlapping(5);
 
 if (Edition::selfHosted()) {
     Schedule::command('daemon:sync-releases')->hourlyAt(29)->withoutOverlapping();
     Schedule::command('panel:check-updates')->hourlyAt(41)->withoutOverlapping();
+    Schedule::command('panel:check-health')->hourlyAt(47)->withoutOverlapping();
 }
 
 if (InstallPing::enabled()) {

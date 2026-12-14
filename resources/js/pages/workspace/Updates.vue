@@ -30,10 +30,10 @@ import RolloutsTable from '@/components/updates/RolloutsTable.vue';
 import UpdatesCards from '@/components/updates/UpdatesCards.vue';
 import { sendJson, shortAgo } from '@/components/updates/updates';
 import type {
-    MachineGroupChoice,
     Rollout,
     RolloutDetail,
     SecuritySummary,
+    TagChoice,
     UpdatesMachine,
     UpdatesPackage,
     UpdatesSummary,
@@ -58,7 +58,7 @@ const props = defineProps<{
     checking: number[];
     rollouts: Rollout[];
     rollout: RolloutDetail | null;
-    groups: MachineGroupChoice[];
+    tags: TagChoice[];
     containers: ContainerRow[];
     commandsEnabled: boolean;
     view: View | null;
@@ -115,7 +115,7 @@ const packageTests: Record<Filter, (p: UpdatesPackage) => boolean> = {
 const machineTests: Record<Filter, (m: UpdatesMachine) => boolean> = {
     all: () => true,
     security: (m) => m.security > 0,
-    restart: (m) => m.rebootRequired,
+    restart: (m) => m.rebootRequired || m.staleServices > 0,
     held: (m) => m.held.length > 0,
 };
 
@@ -676,7 +676,7 @@ const machinesHref = computed(
         v-model:open="rolloutOpenDialog"
         :packages="rolloutPackages"
         :machines="machines"
-        :groups="groups"
+        :tags="tags"
         @created="rolloutCreated"
     />
     <RolloutDetailDialog

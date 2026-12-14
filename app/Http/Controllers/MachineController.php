@@ -7,9 +7,6 @@ use App\Models\Activity;
 use App\Models\Backup;
 use App\Models\DaemonJob;
 use App\Models\Machine;
-use App\Models\MachineGroup;
-use App\Models\MachinePackageUpdate;
-use App\Models\MachinePolicy;
 use App\Models\MachineSample;
 use App\Models\MaintenanceWindow;
 use App\Models\ProjectNode;
@@ -21,13 +18,15 @@ use App\Support\ConsoleLock;
 use App\Support\Files\FileJobs;
 use App\Support\Firewall;
 use App\Support\Health\WorkspaceHealth;
+use App\Support\Imports\Dokploy\DokployInstalls;
 use App\Support\Integrations\Servers\CloudServers;
 use App\Support\Integrations\Tailscale\TailscaleDevices;
-use App\Support\Machines\MachinePolicies;
+use App\Support\Machines\PackageUpdates;
 use App\Support\Machines\Readme\MachineReadmes;
 use App\Support\Machines\SshAccess;
 use App\Support\ScheduledTasks;
 use App\Support\ServiceTemplates\ServiceTemplateCatalog;
+use App\Support\Tags\Tags;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -44,15 +43,13 @@ class MachineController extends Controller
         return Inertia::render('workspace/Machines', [
             'workspace' => $workspace->toPageProps(),
             // ServerOS's agent machines live on the Agents side.
-            'machines' => MachineResource::collection(
-                $workspace->countedMachines()->orderBy('name')->get(),
-            )->resolve(),
-            'machineGroups' => $workspace->machineGroups()->orderBy('name')->get()
-                ->map(fn (MachineGroup $group) => ['id' => $group->id, 'name' => $group->name, 'policyId' => $group->machine_policy_id])
-                ->all(),
-            'machinePolicies' => tap($workspace->machinePolicies(), fn () => MachinePolicies::defaultFor($workspace))->orderByDesc('is_default')->orderBy('name')->get(['id', 'name', 'is_default'])
-                ->map(fn (MachinePolicy $policy) => ['id' => $policy->id, 'name' => $policy->name, 'isDefault' => $policy->is_default])
-                ->all(),
+            'machines' => array_map(
+                fn (array $machine) => [...$machine, 'inventory' => MachineResource::listInventory($machine['inventory'])],
+                MachineResource::collection(
+                    $workspace->countedMachines()->with('tags')->orderBy('name')->get(),
+                )->resolve(),
+            ),
+            'tags' => Tags::forPage($workspace),
             'fleetStatus' => ['live' => (bool) $workspace->fleetStatusPage?->live()],
         ]);
     }
@@ -81,6 +78,7 @@ class MachineController extends Controller
                 ...(new MachineResource($machine))->resolve(),
                 'firewall' => Firewall::view($machine),
                 'serviceStats' => (object) $machine->serviceStatsNow(),
+                'otherProcesses' => $machine->otherProcessesNow(),
                 'plannedMaintenance' => MaintenanceWindow::query()
                     ->where('machine_id', $machine->id)
                     ->whereIn('state', ['scheduled', 'active'])
@@ -105,6 +103,7 @@ class MachineController extends Controller
             'access' => fn () => SshAccess::view($workspace, $machine, $request->user()),
             'cloudServer' => fn () => $seesConsole ? CloudServers::machineProps($machine) : null,
             'tailnet' => fn () => $seesConsole ? TailscaleDevices::machineProps($machine) : null,
+            'dokploy' => fn () => Gate::allows('manageSettings', $workspace) && DokployInstalls::on($machine),
             'serviceGroups' => fn () => $machine->serviceGroups()->orderBy('name')->get()
                 ->map(fn (ServiceGroup $group) => $group->toPageProps())
                 ->all(),
@@ -122,6 +121,8 @@ class MachineController extends Controller
             ],
             'consoleLock' => fn () => [
                 'twoFactorEnabled' => ! $console->requiresSetup($request->user()),
+                'authenticator' => $request->user()->hasEnabledTwoFactorAuthentication(),
+                'passkey' => $console->passkeyWorks($request->user()),
                 'unlockedUntil' => $console->unlockedUntil()?->toIso8601String(),
                 'minutes' => ConsoleLock::MINUTES,
             ],
@@ -184,20 +185,9 @@ class MachineController extends Controller
                 'count' => $machine->updates_count,
                 'security' => $machine->security_updates_count,
                 'checkedAt' => $machine->updates_checked_at?->toIso8601String(),
-                'rebootRequired' => $machine->reboot_required,
-                'packages' => MachinePackageUpdate::query()
-                    ->where('machine_id', $machine->id)
-                    ->orderByDesc('security')
-                    ->orderBy('name')
-                    ->limit(200)
-                    ->get()
-                    ->map(fn (MachinePackageUpdate $update) => [
-                        'name' => $update->name,
-                        'from' => $update->installed,
-                        'to' => $update->candidate,
-                        'security' => $update->security,
-                    ])
-                    ->all(),
+                'rebootRequired' => $machine->needsReboot(),
+                'packages' => array_slice(PackageUpdates::sorted($packages = PackageUpdates::stored($machine)), 0, 200),
+                ...PackageUpdates::plan($machine, $packages),
             ],
             'backup' => [
                 'schedule' => $machine->backup_schedule,

@@ -161,7 +161,7 @@ export function useSubscriptionNotice(): ComputedRef<SubscriptionNotice | null> 
             };
         }
 
-        if (billing.plan === null) {
+        if (billing.plan === null && billing.planLabel === null) {
             return {
                 text: trans("You don't have an active subscription."),
                 action: trans('Subscribe'),
@@ -179,10 +179,9 @@ export function useSubscriptionNotice(): ComputedRef<SubscriptionNotice | null> 
             !isCreditHidden(workspace.id)
         ) {
             return {
-                text: trans(
-                    'Your plan comes with :amount off your first Cloud server.',
-                    { amount: credit },
-                ),
+                text: trans('You have :amount off your first Cloud server.', {
+                    amount: credit,
+                }),
                 action: trans('Get :amount off', { amount: credit }),
                 choose: null,
                 tone: 'urgent',

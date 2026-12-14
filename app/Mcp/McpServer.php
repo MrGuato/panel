@@ -24,7 +24,7 @@ final class McpServer
 
     public const VERSION = '1.0.0';
 
-    private const SECRET_ARGUMENTS = ['env', 'extra_env', 'set', 'password', 'secret', 'token', 'authorization', 'headers', 'access_key', 'secret_key', 'webhook', 'webhook_url'];
+    private const SECRET_ARGUMENTS = ['env', 'extra_env', 'set', 'password', 'secret', 'token', 'authorization', 'headers', 'access_key', 'secret_key', 'webhook', 'webhook_url', 'origin_ca_key', 'origin_ca_cert'];
 
     private const SECRET_NAME = '/(pass(word|wd)?|secret|token|api_?key|private_?key|credential|auth)/i';
 
@@ -249,7 +249,7 @@ final class McpServer
     {
         $out = [];
         foreach (array_slice($arguments, 0, 40, true) as $key => $value) {
-            if (is_string($key) && (in_array(strtolower($key), self::SECRET_ARGUMENTS, true) || preg_match(self::SECRET_NAME, $key) === 1)) {
+            if (is_string($key) && self::isSecret($key)) {
                 $out[$key] = '[hidden]';
             } elseif (is_array($value)) {
                 $out[$key] = $depth >= 3 ? '[…]' : self::redact($value, $depth + 1);
@@ -261,6 +261,12 @@ final class McpServer
         }
 
         return $out;
+    }
+
+    /** Whether an argument with this name holds a secret, and so is never logged or shown. */
+    public static function isSecret(string $key): bool
+    {
+        return in_array(strtolower($key), self::SECRET_ARGUMENTS, true) || preg_match(self::SECRET_NAME, $key) === 1;
     }
 
     /**

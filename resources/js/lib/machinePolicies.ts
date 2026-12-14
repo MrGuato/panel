@@ -21,6 +21,9 @@ export type MachinePolicy = PolicySettings & {
     name: string;
     isDefault: boolean;
     appliesTo?: PolicyRule[];
+    /** Services scheduled installs and rollouts leave alone on its machines. */
+    protectedServices?: string[];
+    position?: number;
 };
 
 export type PolicyChoice = { id: number; name: string; isDefault: boolean };
@@ -50,13 +53,12 @@ export function policySettings(policy: PolicySettings): PolicySettings {
 }
 
 export function fieldLabel(field: string): string {
-    if (field.startsWith('label:')) return field.slice(6);
-
     return (
         {
             provider: trans('Provider'),
             region: trans('Region'),
             tier: trans('Tier'),
+            tag: trans('Tag'),
         }[field] ?? field
     );
 }

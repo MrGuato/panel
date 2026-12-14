@@ -7,6 +7,7 @@ use App\Models\Machine;
 use App\Support\Deploys\AppReleases;
 use App\Support\Machines\MachineDisks;
 use App\Support\SecurityScan;
+use App\Support\Tags\Tags;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -32,14 +33,13 @@ class MachineResource extends JsonResource
             'region' => $this->region,
             'regionManual' => (bool) $this->region_manual,
             'tier' => $this->tier,
-            'labels' => (object) ($this->labels ?? []),
+            'tags' => Tags::of(tap($this->resource, fn ($m) => $m->loadMissing('tags'))),
             'services' => $this->services_count,
             'memory' => ! $now || $this->memory_used_mb === null
                 ? '–'
                 : number_format($this->memory_used_mb / 1024, 1).' GiB',
             'memoryMb' => $now ? $this->memory_used_mb : null,
             'cpu' => $now ? $this->cpu_percent : null,
-            'groupId' => $this->machine_group_id,
             'lastBackup' => $this->last_backup_at?->diffForHumans(['short' => true]) ?? __('Never'),
             'lastBackupAt' => $this->last_backup_at?->toIso8601String(),
             'uid' => $this->uid,
@@ -60,6 +60,30 @@ class MachineResource extends JsonResource
                 'public' => $this->maintenance_public,
             ] : null,
             ...$this->setup(),
+        ];
+    }
+
+    /**
+     * The machines list shows a scan's services, listening ports and warnings.
+     * The rest of it (scheduled tasks, firewall rules, certificates, each
+     * service's paths and details) is for the machine's own page, and sending
+     * it for every machine made the list, and its refresh, hundreds of KB.
+     *
+     * @param  array<string, mixed>|null  $inventory
+     * @return array<string, mixed>|null
+     */
+    public static function listInventory(?array $inventory): ?array
+    {
+        if ($inventory === null) {
+            return null;
+        }
+
+        $fields = array_flip(['key', 'name', 'app', 'label', 'found', 'icon', 'hidden', 'logsMuted', 'kind', 'manager', 'status', 'ports', 'confidence']);
+        $services = is_array($inventory['services'] ?? null) ? $inventory['services'] : [];
+
+        return [
+            ...array_intersect_key($inventory, array_flip(['scanned_at', 'complete', 'listeners', 'unknown', 'warnings'])),
+            'services' => array_values(array_map(fn ($service) => is_array($service) ? array_intersect_key($service, $fields) : $service, $services)),
         ];
     }
 

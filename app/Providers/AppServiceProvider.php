@@ -8,10 +8,13 @@ use App\Console\Dev\DevNode;
 use App\Http\Middleware\HandleInertiaRequests;
 use App\Http\Middleware\SetLocale;
 use App\Listeners\RecordAccountEvents;
+use App\Models\Machine;
+use App\Models\Project;
 use App\Models\User;
 use App\Support\Admin\AdminPages;
 use App\Support\Admin\Impersonation;
 use App\Support\CachedSsrGateway;
+use App\Support\Deploys\LoadBalancing\LoadBalancerProviders;
 use App\Support\Domains\CustomDomains;
 use App\Support\Edition;
 use App\Support\Entitlements\Entitlements;
@@ -31,6 +34,7 @@ use App\Support\Extensions\TrialCards;
 use App\Support\GitHub\StoredGitHubApp;
 use App\Support\Licensing\CommunityLicense;
 use App\Support\Mail\BrandMail;
+use App\Support\Mail\MailHealth;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Events\CurrentDeviceLogout;
 use Illuminate\Auth\Events\Login;
@@ -38,7 +42,9 @@ use Illuminate\Auth\Events\Logout;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
+use Illuminate\Mail\Events\MessageSent;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -68,6 +74,7 @@ class AppServiceProvider extends ServiceProvider
             : new PlanEntitlements);
 
         $this->app->singleton(Extensions::class);
+        $this->app->singleton(LoadBalancerProviders::class);
         $this->app->scoped(StoredGitHubApp::class);
         $this->app->singletonIf(TrialCards::class, NoTrialCards::class);
         $this->app->singletonIf(Billing::class, NoBilling::class);
@@ -79,6 +86,7 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureDefaults();
+        Relation::morphMap(['machine' => Machine::class, 'project' => Project::class]);
         $this->configureAccountEmails();
 
         URL::formatHostUsing(fn (string $root, mixed $route = null) => CustomDomains::mapRoot($root, $route));
@@ -91,6 +99,8 @@ class AppServiceProvider extends ServiceProvider
         if ($this->app->isLocal() && $this->app->runningInConsole()) {
             $this->commands([DevAgents::class, DevDaemon::class, DevNode::class]);
         }
+
+        Event::listen(MessageSent::class, fn () => MailHealth::sent());
 
         Event::listen(Login::class, function (Login $event): void {
             if (RecordAccountEvents::signInMethod(request()->route()?->getName()) === null) {

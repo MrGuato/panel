@@ -75,6 +75,15 @@ class MachineDeployController extends Controller
             : $response;
     }
 
+    /** The templates to deploy on this machine, for a deploy dialog opened from anywhere, like a file dropped on the dashboard. */
+    public function templates(Workspace $workspace, Machine $machine, ServiceTemplateCatalog $templates): JsonResponse
+    {
+        abort_unless($machine->workspace_id === $workspace->id, 404);
+        Gate::authorize('manageMachines', $workspace);
+
+        return response()->json(['templates' => $templates->toPageProps($machine)]);
+    }
+
     public function taken(Workspace $workspace, Machine $machine): JsonResponse
     {
         abort_unless($machine->workspace_id === $workspace->id, 404);
@@ -93,7 +102,7 @@ class MachineDeployController extends Controller
                 'installed' => $machine->hasDocker(),
                 'canInstall' => $build && $machine->hasDocker() === false,
             ],
-            'domains' => self::domains($machine),
+            'domains' => Placement::domains($machine),
             'freeAddress' => DeployRequest::freeAddressBase($machine),
             'machines' => $workspace->machines()->orderBy('name')->get()
                 ->map(fn (Machine $other) => [
@@ -202,27 +211,6 @@ class MachineDeployController extends Controller
     private static function appUrl(Workspace $workspace, Machine $machine, string $service): string
     {
         return $workspace->url("/machines/{$machine->id}/services/app:{$service}");
-    }
-
-    /**
-     * The domains other apps on the machine serve, so the dialog can warn
-     * before a deploy is turned down for taking one.
-     *
-     * @return list<array{domain: string, app: string}>
-     */
-    private static function domains(Machine $machine): array
-    {
-        $taken = [];
-        foreach (Placement::taken($machine)['services'] as $app) {
-            $deploy = Placement::latestDeploy($machine, $app);
-            foreach ((array) ($deploy?->command['job']['domains'] ?? []) as $domain) {
-                if (is_string($domain) && ! str_starts_with($domain, '*.')) {
-                    $taken[] = ['domain' => strtolower($domain), 'app' => $app];
-                }
-            }
-        }
-
-        return $taken;
     }
 
     /** @param  array<string, mixed>  $job */

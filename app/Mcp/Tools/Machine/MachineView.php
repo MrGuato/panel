@@ -8,9 +8,9 @@ use App\Mcp\Present;
 use App\Models\Backup;
 use App\Models\DaemonJob;
 use App\Models\Machine;
-use App\Models\MachineGroup;
 use App\Models\MaintenanceWindow;
 use App\Models\ServiceGroup;
+use App\Support\Backups\BackupRunner;
 use App\Support\DaemonJobQueue;
 use App\Support\Deploys\ServiceLabels;
 use App\Support\Machines\MachineDisks;
@@ -25,14 +25,12 @@ final class MachineView
     public const UPDATE_KINDS = ['package_updates', 'package_install', 'package_install_versions', 'package_hold', 'package_add', 'reboot'];
 
     /** @return array<string, mixed> */
-    public static function row(Machine $machine, McpContext $context, ?MachineGroup $group = null): array
+    public static function row(Machine $machine, McpContext $context): array
     {
         return [
             ...Present::machine($machine, $context),
-            'group' => $group === null ? null : ['id' => $group->id, 'name' => $group->name],
             'region' => $machine->region,
             'tier' => $machine->tier,
-            'labels' => (object) ($machine->labels ?? []),
             'osUpdates' => self::updateSummary($machine),
         ];
     }
@@ -44,7 +42,8 @@ final class MachineView
             'checkedAt' => $machine->updates_checked_at?->toIso8601String(),
             'waiting' => $machine->updates_checked_at === null ? null : $machine->updates_count,
             'security' => $machine->updates_checked_at === null ? null : $machine->security_updates_count,
-            'rebootRequired' => $machine->reboot_required,
+            'rebootRequired' => $machine->needsReboot(),
+            'servicesToRestart' => array_column($machine->restarts['services'] ?? [], 'unit'),
             'held' => $machine->held_packages ?? [],
             'complete' => $machine->updates_complete,
         ];
@@ -54,10 +53,9 @@ final class MachineView
     public static function detail(Machine $machine, McpContext $context): array
     {
         $facts = is_array($machine->facts) ? $machine->facts : [];
-        $group = $machine->machine_group_id === null ? null : $context->workspace->machineGroups()->find($machine->machine_group_id);
 
         return [
-            ...self::row($machine, $context, $group),
+            ...self::row($machine, $context),
             'maintenance' => $machine->inMaintenance() ? [
                 'until' => $machine->maintenance_until->toIso8601String(),
                 'reason' => $machine->maintenance_reason,
@@ -107,13 +105,14 @@ final class MachineView
         $result = is_array($job->result) ? $job->result : [];
         $report = null;
         if (in_array($job->kind, ['package_updates', 'package_install', 'package_install_versions'], true) && $result !== []) {
-            $packages = MachineUpdatesController::report($result)['packages'];
+            $normal = MachineUpdatesController::report($result);
+            $packages = $normal['packages'];
             $report = [
                 'manager' => $result['manager'] ?? null,
                 'total' => count($packages),
                 'securityCount' => count(array_filter($packages, fn (array $p) => $p['security'])),
                 'packages' => array_slice($packages, 0, 500),
-                'rebootRequired' => (bool) ($result['reboot_required'] ?? false),
+                'rebootRequired' => $normal['rebootRequired'],
                 'applied' => (bool) ($result['applied'] ?? false),
                 'held' => array_values(array_filter(is_array($result['held'] ?? null) ? $result['held'] : [], 'is_string')),
             ];
@@ -243,6 +242,7 @@ final class MachineView
 
         return [
             'schedule' => $machine->backup_schedule ?? 'off',
+            'keep' => BackupRunner::keeps($machine),
             'destination' => $destination === null ? null : [
                 'id' => $destination->id,
                 'name' => $destination->name,

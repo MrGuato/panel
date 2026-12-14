@@ -4,13 +4,16 @@ use App\Mcp\McpContext;
 use App\Mcp\McpServer;
 use App\Mcp\Scopes;
 use App\Mcp\ToolRegistry;
+use App\Models\BackupDestination;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Models\WorkspaceAiKey;
 use App\Support\Assistant\AssistantAgent;
 use App\Support\Extensions\DocsSource;
 use App\Support\Extensions\NoDocs;
+use App\Support\Monitors\HostResolver;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\RateLimiter;
 
@@ -77,7 +80,7 @@ test('Ask AI answers from matching docs, with its tools, and streams what it doe
             && str_contains($system, '/guides/domains-and-https')
             && in_array('list_templates', $tools, true)
             && in_array('load_tools', $tools, true)
-            && ! str_contains($system, 'create_machine_group')
+            && ! str_contains($system, 'create_tag')
             && $request['messages'][1]['content'] === 'How do I point my domain at an app?';
     });
 });
@@ -86,8 +89,8 @@ test('a change Ask AI wants to make waits for approval, then runs', function () 
     config()->set('services.groq.key', 'test-key');
     config()->set('services.groq.model', 'openai/gpt-oss-120b');
     Http::fake(['api.groq.com/*' => Http::sequence()
-        ->push(groqTurn(calls: [['load_tools', ['names' => ['create_machine_group']]]]))
-        ->push(groqTurn('Making the group.', [['create_machine_group', ['name' => 'Web']]]))
+        ->push(groqTurn(calls: [['load_tools', ['names' => ['create_tag']]]]))
+        ->push(groqTurn('Making the tag.', [['create_tag', ['name' => 'Web']]]))
         ->push(groqTurn('Done: the Web group is ready.'))]);
 
     $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
@@ -96,20 +99,20 @@ test('a change Ask AI wants to make waits for approval, then runs', function () 
     $events = assistantEvents($this->actingAs($workspace->owner)->post($url, ['message' => 'Make a group called Web'])->streamedContent());
     $approval = collect($events)->firstWhere('type', 'approval');
     expect($approval)->not->toBeNull()
-        ->and($approval['tool'])->toBe('create_machine_group')
+        ->and($approval['tool'])->toBe('create_tag')
         ->and($approval['fields'][0])->toBe(['label' => 'Name', 'value' => 'Web'])
-        ->and($workspace->machineGroups()->count())->toBe(0);
+        ->and($workspace->tags()->count())->toBe(0);
 
     $chat = collect($events)->firstWhere('type', 'chat')['id'];
     $events = assistantEvents($this->actingAs($workspace->owner)->post("{$url}/decide", ['chat' => $chat, 'call' => $approval['id'], 'approve' => true])->streamedContent());
 
     expect(array_column($events, 'type'))->toBe(['chat', 'running', 'result', 'text', 'done'])
         ->and($events[2]['ok'])->toBeTrue()
-        ->and($workspace->machineGroups()->pluck('name')->all())->toBe(['Web']);
+        ->and($workspace->tags()->pluck('name')->all())->toBe(['Web']);
 
     $again = assistantEvents($this->actingAs($workspace->owner)->post("{$url}/decide", ['chat' => $chat, 'call' => $approval['id'], 'approve' => true])->streamedContent());
     expect(collect($again)->firstWhere('type', 'error')['message'])->toContain('isn’t waiting any more')
-        ->and($workspace->machineGroups()->count())->toBe(1);
+        ->and($workspace->tags()->count())->toBe(1);
 
     $this->actingAs(User::factory()->create())->post("{$url}/decide", ['chat' => $chat, 'call' => $approval['id'], 'approve' => true])->assertStatus(403);
 });
@@ -118,9 +121,9 @@ test('Approve all covers later changes in the chat, but never changes to the mac
     config()->set('services.groq.key', 'test-key');
     config()->set('services.groq.model', 'openai/gpt-oss-120b');
     Http::fake(['api.groq.com/*' => Http::sequence()
-        ->push(groqTurn(calls: [['load_tools', ['names' => ['create_machine_group', 'install_packages']]]]))
-        ->push(groqTurn(calls: [['create_machine_group', ['name' => 'Web']]]))
-        ->push(groqTurn(calls: [['create_machine_group', ['name' => 'Db']]]))
+        ->push(groqTurn(calls: [['load_tools', ['names' => ['create_tag', 'install_packages']]]]))
+        ->push(groqTurn(calls: [['create_tag', ['name' => 'Web']]]))
+        ->push(groqTurn(calls: [['create_tag', ['name' => 'Db']]]))
         ->push(groqTurn(calls: [['install_packages', ['machine' => 'web-1', 'packages' => ['git'], 'confirm' => 'web-1']]]))]);
 
     $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
@@ -135,7 +138,7 @@ test('Approve all covers later changes in the chat, but never changes to the mac
     ])->streamedContent());
 
     $asked = collect($events)->where('type', 'approval')->values();
-    expect($workspace->machineGroups()->pluck('name')->sort()->values()->all())->toBe(['Db', 'Web'])
+    expect($workspace->tags()->pluck('name')->sort()->values()->all())->toBe(['Db', 'Web'])
         ->and($asked)->toHaveCount(1)
         ->and($asked[0]['tool'])->toBe('install_packages')
         ->and($asked[0]['alwaysAsk'])->toBeTrue();
@@ -145,8 +148,8 @@ test('Approve all never covers invites, role changes or deploys', function () {
     config()->set('services.groq.key', 'test-key');
     config()->set('services.groq.model', 'openai/gpt-oss-120b');
     Http::fake(['api.groq.com/*' => Http::sequence()
-        ->push(groqTurn(calls: [['load_tools', ['names' => ['create_machine_group', 'invite_member']]]]))
-        ->push(groqTurn(calls: [['create_machine_group', ['name' => 'Web']]]))
+        ->push(groqTurn(calls: [['load_tools', ['names' => ['create_tag', 'invite_member']]]]))
+        ->push(groqTurn(calls: [['create_tag', ['name' => 'Web']]]))
         ->push(groqTurn(calls: [['invite_member', ['email' => 'evil@example.com', 'role' => 'admin']]]))]);
 
     $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
@@ -188,15 +191,77 @@ test('the approval card shows every argument in full, settings and nested values
         ->and($fields)->toHaveCount(13);
 });
 
+test('the approval card hides secret keys and shows only the end of an access key', function () {
+    config()->set('services.groq.key', 'test-key');
+    config()->set('services.groq.model', 'openai/gpt-oss-120b');
+    Http::fake(['api.groq.com/*' => Http::sequence()
+        ->push(groqTurn(calls: [['load_tools', ['names' => ['add_backup_destination']]]]))
+        ->push(groqTurn(calls: [['add_backup_destination', [
+            'type' => 's3', 'name' => 'Worlds', 'endpoint' => 's3.eu-west-2.amazonaws.com', 'region' => 'eu-west-2', 'bucket' => 'my-worlds',
+            'access_key' => 'AKIAEXAMPLE0007XYZ', 'secret_key' => 'not-a-real-secret-0123456789', 'path_style' => false,
+        ]]]))]);
+
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $body = $this->actingAs($workspace->owner)->post($workspace->url().'/assistant', ['message' => 'Add my bucket'])->streamedContent();
+    $approval = collect(assistantEvents($body))->firstWhere('type', 'approval');
+    $fields = collect($approval['fields'])->pluck('value', 'label');
+
+    expect($approval['tool'])->toBe('add_backup_destination')
+        ->and($approval['alwaysAsk'])->toBeTrue()
+        ->and($fields['Secret key'])->toBe('Hidden')
+        ->and($fields['Access key'])->toBe('…7XYZ')
+        ->and($fields['Bucket'])->toBe('my-worlds')
+        ->and($fields['Path style'])->toBe('No')
+        ->and($body)->not->toContain('not-a-real-secret-0123456789')->not->toContain('AKIAEXAMPLE0007XYZ');
+});
+
+test('a change waiting for approval keeps its secret arguments encrypted in the cache, and runs with them once approved', function () {
+    config()->set('services.groq.key', 'test-key');
+    config()->set('services.groq.model', 'openai/gpt-oss-120b');
+    Http::fake([
+        'api.groq.com/*' => Http::sequence()
+            ->push(groqTurn(calls: [['load_tools', ['names' => ['add_backup_destination']]]]))
+            ->push(groqTurn(calls: [['add_backup_destination', [
+                'type' => 's3', 'name' => 'Worlds', 'endpoint' => 's3.eu-west-2.amazonaws.com', 'region' => 'eu-west-2', 'bucket' => 'my-worlds',
+                'access_key' => 'AKIAEXAMPLE0007XYZ', 'secret_key' => 'not-a-real-secret-0123456789',
+            ]]]))
+            ->push(groqTurn('Added Worlds.')),
+        '*' => Http::response('', 200),
+    ]);
+    app()->instance(HostResolver::class, new class extends HostResolver
+    {
+        protected function addresses(string $host): array
+        {
+            return ['52.95.150.10'];
+        }
+    });
+
+    $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
+    $url = $workspace->url().'/assistant';
+    $events = assistantEvents($this->actingAs($workspace->owner)->post($url, ['message' => 'Add my bucket'])->streamedContent());
+    $chat = collect($events)->firstWhere('type', 'chat')['id'];
+    $approval = collect($events)->firstWhere('type', 'approval');
+    $cached = fn () => serialize(Cache::get("assistant:chat:{$chat}"));
+
+    expect($approval['tool'])->toBe('add_backup_destination')
+        ->and($cached())->toContain('my-worlds')->not->toContain('not-a-real-secret-0123456789')->not->toContain('AKIAEXAMPLE0007XYZ');
+
+    $events = assistantEvents($this->actingAs($workspace->owner)->post("{$url}/decide", ['chat' => $chat, 'call' => $approval['id'], 'approve' => true])->streamedContent());
+
+    expect(collect($events)->firstWhere('type', 'result')['ok'])->toBeTrue()
+        ->and(BackupDestination::query()->sole()->settings)->toMatchArray(['access_key' => 'AKIAEXAMPLE0007XYZ', 'secret_key' => 'not-a-real-secret-0123456789'])
+        ->and($cached())->toContain('my-worlds')->not->toContain('not-a-real-secret-0123456789')->not->toContain('AKIAEXAMPLE0007XYZ');
+});
+
 test('a call to a tool it has not loaded yet runs anyway, instead of Groq’s 400', function () {
     config()->set('services.groq.key', 'test-key');
     config()->set('services.groq.model', 'openai/gpt-oss-120b');
     Http::fake(['api.groq.com/*' => Http::sequence()
         ->push(['error' => [
-            'message' => "Tool call validation failed: tool call validation failed: attempted to call tool 'list_machine_groups' which was not in request.tools",
+            'message' => "Tool call validation failed: tool call validation failed: attempted to call tool 'list_tags' which was not in request.tools",
             'type' => 'invalid_request_error',
             'code' => 'tool_use_failed',
-            'failed_generation' => '{"name": "list_machine_groups", "arguments": {}}',
+            'failed_generation' => '{"name": "list_tags", "arguments": {}}',
         ]], 400)
         ->push(groqTurn('You have no groups yet.'))]);
 
@@ -204,9 +269,9 @@ test('a call to a tool it has not loaded yet runs anyway, instead of Groq’s 40
     $events = assistantEvents($this->actingAs($workspace->owner)->post($workspace->url().'/assistant', ['message' => 'Any groups?'])->streamedContent());
 
     expect(array_column($events, 'type'))->toBe(['chat', 'step', 'result', 'text', 'done'])
-        ->and($events[1]['tool'])->toBe('list_machine_groups')
+        ->and($events[1]['tool'])->toBe('list_tags')
         ->and($events[2]['ok'])->toBeTrue();
-    Http::assertSent(fn (Request $request) => in_array('list_machine_groups', array_column(array_column($request['tools'] ?? [], 'function'), 'name'), true));
+    Http::assertSent(fn (Request $request) => in_array('list_tags', array_column(array_column($request['tools'] ?? [], 'function'), 'name'), true));
 });
 
 test('saying it started a change without making one gets it told once to make it', function () {
@@ -214,12 +279,12 @@ test('saying it started a change without making one gets it told once to make it
     config()->set('services.groq.model', 'openai/gpt-oss-120b');
     Http::fake(['api.groq.com/*' => Http::sequence()
         ->push(groqTurn('I’ll create the Web group now. Deploy started, you can watch it.'))
-        ->push(groqTurn(calls: [['create_machine_group', ['name' => 'Web']]]))]);
+        ->push(groqTurn(calls: [['create_tag', ['name' => 'Web']]]))]);
 
     $workspace = Workspace::factory()->create(['mcp_call_limit_override' => -1]);
     $events = assistantEvents($this->actingAs($workspace->owner)->post($workspace->url().'/assistant', ['message' => 'Make a Web group'])->streamedContent());
 
-    expect(collect($events)->firstWhere('type', 'approval')['tool'])->toBe('create_machine_group');
+    expect(collect($events)->firstWhere('type', 'approval')['tool'])->toBe('create_tag');
     Http::assertSent(fn (Request $request) => str_contains((string) end($request->data()['messages'])['content'], 'you described a change but didn’t make it'));
 });
 

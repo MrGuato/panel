@@ -6,6 +6,7 @@ use App\Mcp\McpContext;
 use App\Mcp\Tool;
 use App\Models\User;
 use App\Models\Workspace;
+use App\Support\Deploys\LoadBalancing\LoadBalancerDriver;
 use App\Support\InstallPing;
 use App\Support\Mcp\OAuthAudience;
 use App\Support\Mcp\WorkspaceAudience;
@@ -110,6 +111,9 @@ final class Extensions
 
     /** @var list<Closure(array<string, mixed>): (string|null)> */
     private array $headTags = [];
+
+    /** @var array<string, LoadBalancerDriver> */
+    private array $loadBalancerDrivers = [];
 
     /** @param  'pages'|'marketing/pages'  $folder */
     public static function pageEntry(string $component, string $folder, string $extension): string
@@ -426,6 +430,9 @@ final class Extensions
         return $props;
     }
 
+    /** Set on a request whose error an extension answered itself. */
+    public const string RENDERED = 'extension_rendered_error';
+
     /** @param  Closure(Throwable, Request): (Response|null)  $render */
     public function addExceptionRenderer(Closure $render): void
     {
@@ -436,6 +443,9 @@ final class Extensions
     {
         foreach ($this->exceptionRenderers as $render) {
             if (($response = $render($e, $request)) !== null) {
+                // The extension's answer is the whole page: ErrorPage leaves it as it is.
+                $request->attributes->set(self::RENDERED, true);
+
                 return $response;
             }
         }
@@ -554,5 +564,16 @@ final class Extensions
         }
 
         return $tags;
+    }
+
+    public function addLoadBalancerDriver(LoadBalancerDriver $driver): void
+    {
+        $this->loadBalancerDrivers[$driver->key()] = $driver;
+    }
+
+    /** @return array<string, LoadBalancerDriver> */
+    public function loadBalancerDrivers(): array
+    {
+        return $this->loadBalancerDrivers;
     }
 }
