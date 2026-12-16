@@ -115,7 +115,9 @@ class Posture
             return self::check('ssh_root', 'high', null);
         }
 
-        return self::check('ssh_root', 'high', $facts->permitRootLogin !== 'yes' || $facts->passwordSignIn() === false);
+        $password = $facts->passwordSignIn();
+
+        return self::check('ssh_root', 'high', $facts->permitRootLogin !== 'yes' || $password === false, ['password' => $password === null ? 'unknown' : 'on']);
     }
 
     /** @return Check */
@@ -142,9 +144,17 @@ class Posture
         if ($view === null) {
             return self::check('exposed', 'high', null);
         }
-        $exposed = array_map(fn (array $p) => "{$p['what']} ({$p['port']}/{$p['proto']})", Firewall::exposedDatabases($machine, $view));
+        $open = $unsure = [];
+        foreach (Firewall::exposedDatabases($machine, $view) as $p) {
+            $name = "{$p['what']} ({$p['port']}/{$p['proto']})";
+            if (in_array($p['exposure'], ['open', 'docker'], true)) {
+                $open[] = $name;
+            } else {
+                $unsure[] = $name;
+            }
+        }
 
-        return self::check('exposed', 'high', $exposed === [], ['services' => implode(', ', $exposed)]);
+        return self::check('exposed', 'high', $open === [] && $unsure === [], ['services' => implode(', ', $open), 'unsure' => implode(', ', $unsure)]);
     }
 
     /**

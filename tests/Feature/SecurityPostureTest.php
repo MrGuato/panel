@@ -18,7 +18,7 @@ use Inertia\Testing\AssertableInertia as Assert;
  */
 function postureMachine(Workspace $workspace, string $name, array $security, array $listeners = [], array $firewall = ['backend' => 'ufw', 'installed' => true, 'active' => true, 'ports' => []], array $attributes = []): Machine
 {
-    $machine = Machine::factory()->for($workspace)->create(['name' => $name]);
+    $machine = Machine::factory()->for($workspace)->createQuietly(['name' => $name]);
     $machine->forceFill([
         'uid' => (string) Str::uuid(),
         'last_seen_at' => now(),
@@ -226,7 +226,7 @@ test('an exposed database fails here exactly when the machine page warns about i
     expect(postureChecks(Posture::report($open))['exposed']['status'])->toBe('fail');
 });
 
-test('the Security page lists the workspace’s machines, counting each serious one once', function () {
+test('the Security page lists the workspace’s machines worst first, counting each serious one once', function () {
     $workspace = Workspace::factory()->create();
     postureMachine($workspace, 'web-1', hardened());
     postureMachine($workspace, 'web-2', [...hardened(), 'ssh' => ['password_authentication' => true, 'permit_root_login' => 'yes']], [
@@ -239,15 +239,98 @@ test('the Security page lists the workspace’s machines, counting each serious 
     $this->actingAs($member)->get($workspace->url('security'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->component('workspace/Security')
         ->has('machines', 2)
-        ->where('machines.0.name', 'web-1')
-        ->where('machines.0.score', 100)
-        ->where('machines.0.policy', 'Default')
-        ->where('machines.1.score', 50)
-        ->where('machines.1.state', 'scored')
+        ->where('machines.0.name', 'web-2')
+        ->where('machines.0.score', 50)
+        ->where('machines.0.issues', 3)
+        ->where('machines.0.top.key', 'ssh_root')
+        ->missing('machines.0.checks')
+        ->where('machines.1.name', 'web-1')
+        ->where('machines.1.score', 100)
         ->where('summary.average', 75)
         ->where('summary.serious', 1)
         ->where('summary.scored', 2)
+        ->where('summary.counts', ['all' => 2, 'attention' => 1, 'passing' => 1])
+        ->where('open', null)
     );
+});
+
+test('the Security page searches, filters and pages on the server', function () {
+    $workspace = Workspace::factory()->create();
+    foreach (range(1, 30) as $i) {
+        postureMachine($workspace, sprintf('web-%02d', $i), hardened());
+    }
+    postureMachine($workspace, 'db-1', [...hardened(), 'ssh' => ['password_authentication' => true, 'permit_root_login' => 'yes']]);
+
+    $this->actingAs($workspace->owner)->get($workspace->url('security').'?perPage=25&page=2')->assertInertia(fn (Assert $page) => $page
+        ->has('machines', 6)
+        ->where('paging', ['page' => 2, 'pages' => 2, 'perPage' => 25, 'total' => 31])
+    );
+    $this->actingAs($workspace->owner)->get($workspace->url('security').'?search=DB')->assertInertia(fn (Assert $page) => $page
+        ->has('machines', 1)
+        ->where('machines.0.name', 'db-1')
+        ->where('summary.machines', 31)
+    );
+    $this->actingAs($workspace->owner)->get($workspace->url('security').'?filter=passing&perPage=999')->assertInertia(fn (Assert $page) => $page
+        ->where('paging.total', 30)
+        ->where('paging.perPage', 50)
+    );
+});
+
+test('the Security page sends the checks for the open machine only, and opens on its page', function () {
+    $workspace = Workspace::factory()->create();
+    foreach (range(1, 30) as $i) {
+        postureMachine($workspace, sprintf('web-%02d', $i), hardened());
+    }
+    $last = postureMachine($workspace, 'web-31', hardened());
+    $other = postureMachine(Workspace::factory()->create(), 'elsewhere', hardened());
+
+    $this->actingAs($workspace->owner)->get($workspace->url('security').'?perPage=25&machine='.$last->id)->assertInertia(fn (Assert $page) => $page
+        ->where('paging.page', 2)
+        ->where('open.id', $last->id)
+        ->where('open.policy', 'Default')
+        ->has('open.checks', 9)
+    );
+    $this->actingAs($workspace->owner)->get($workspace->url('security').'?machine='.$other->id)->assertInertia(fn (Assert $page) => $page
+        ->where('open', null)
+    );
+});
+
+test('the Security page shows machines with no data yet and stale ones without a score', function () {
+    $workspace = Workspace::factory()->create();
+    $new = Machine::factory()->for($workspace)->create(['name' => 'new-1']);
+    $new->forceFill(['uid' => (string) Str::uuid(), 'facts' => null, 'inventory' => null])->save();
+    postureMachine($workspace, 'gone-1', hardened(), attributes: ['last_seen_at' => now()->subDays(2)]);
+
+    $this->actingAs($workspace->owner)->get($workspace->url('security'))->assertOk()->assertInertia(fn (Assert $page) => $page
+        ->has('machines', 2)
+        ->where('machines.0.name', 'gone-1')
+        ->where('machines.0.state', 'stale')
+        ->where('machines.0.score', null)
+        ->where('machines.1.name', 'new-1')
+        ->where('machines.1.state', 'waiting')
+        ->where('machines.1.issues', 0)
+        ->where('summary.scored', 0)
+        ->where('summary.average', null)
+        ->where('summary.counts', ['all' => 2, 'attention' => 1, 'passing' => 0])
+    );
+});
+
+test('a database whose exposure isn’t known is named as maybe reachable, not open', function () {
+    $machine = postureMachine(Workspace::factory()->create(), 'pg-1', hardened(), [
+        ['proto' => 'tcp', 'address' => '0.0.0.0', 'port' => 5432, 'exe' => '/usr/lib/postgresql/16/bin/postgres', 'pid' => 2],
+        ['proto' => 'tcp', 'address' => '0.0.0.0', 'port' => 6379, 'exe' => '/usr/bin/redis-server', 'pid' => 4],
+    ], ['backend' => 'ufw', 'installed' => true, 'active' => true, 'ports' => [
+        ['port' => 5432, 'proto' => 'tcp', 'exposure' => 'open'],
+        ['port' => 6379, 'proto' => 'tcp', 'exposure' => 'unknown'],
+    ]]);
+
+    expect(postureChecks(Posture::report($machine))['exposed']['params'])->toBe(['services' => 'PostgreSQL (5432/tcp)', 'unsure' => 'Redis (6379/tcp)']);
+});
+
+test('root sign-in says when it couldn’t tell whether SSH takes passwords', function () {
+    $machine = postureMachine(Workspace::factory()->create(), 'root-1', [...hardened(), 'ssh' => ['password_authentication' => null, 'permit_root_login' => 'yes']]);
+
+    expect(postureChecks(Posture::report($machine))['ssh_root'])->toMatchArray(['status' => 'fail', 'params' => ['password' => 'unknown']]);
 });
 
 test('only members who can manage machines see the Security page', function () {
@@ -267,7 +350,11 @@ test('the Security page names the policy that turned security watch off', functi
 
     $this->actingAs($workspace->owner)->get($workspace->url('security'))->assertOk()->assertInertia(fn (Assert $page) => $page
         ->where('machines.0.state', 'watch_off')
-        ->where('machines.0.policy', 'Hosting')
         ->where('summary.scored', 0)
+    );
+    $machine = $workspace->machines()->first();
+    $this->actingAs($workspace->owner)->get($workspace->url('security').'?machine='.$machine->id)->assertInertia(fn (Assert $page) => $page
+        ->where('open.policy', 'Hosting')
+        ->where('open.state', 'watch_off')
     );
 });
