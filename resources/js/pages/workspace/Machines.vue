@@ -10,6 +10,7 @@ import {
     useTemplateRef,
     watch,
 } from 'vue';
+import type { Component } from 'vue';
 import BrandLogo from '@/components/dash/BrandLogo.vue';
 import DashButton from '@/components/dash/DashButton.vue';
 import DashCheckbox from '@/components/dash/DashCheckbox.vue';
@@ -21,6 +22,7 @@ import DashTd from '@/components/dash/DashTd.vue';
 import DashTh from '@/components/dash/DashTh.vue';
 import DashTr from '@/components/dash/DashTr.vue';
 import EmptyArt from '@/components/dash/EmptyArt.vue';
+import ExtensionSlot from '@/components/ExtensionSlot.vue';
 import SearchWell from '@/components/dash/SearchWell.vue';
 import StatusBadge from '@/components/dash/StatusBadge.vue';
 import TablePagination from '@/components/dash/TablePagination.vue';
@@ -120,6 +122,12 @@ type MachineRowEntry = {
 };
 
 const props = defineProps<Props>();
+
+// What a package adds under the empty state's Connect button.
+const slotParts = import.meta.glob<Component>(
+    '../../../../vendor/serveroshq/*/resources/js/slots/workspace/Machines/**/*.vue',
+    { eager: true, import: 'default' },
+);
 
 const page = usePage<{ workspaceAccess: WorkspaceAccess | null }>();
 const canManage = computed(
@@ -608,6 +616,9 @@ function logosOf(machine: Machine) {
             name: [service.label, service.app, service.name, service.found]
                 .filter(Boolean)
                 .join(' '),
+            // As the home page names it: what someone called it, the app, what was found, then the unit.
+            title:
+                service.label || service.app || service.found || service.name,
             src: service.icon,
         }));
 }
@@ -899,6 +910,7 @@ function formatBytes(bytes: number | undefined): string {
             }}
         </p>
         <ConnectMachineButton ref="firstConnectButton" class="mt-5" />
+        <ExtensionSlot name="workspace/Machines/empty" :parts="slotParts" />
     </div>
 
     <template v-else>

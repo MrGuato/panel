@@ -21,7 +21,9 @@ use App\Support\Extensions\Extensions;
 use App\Support\GitHub\GitHubApp;
 use App\Support\Health\PanelHealth;
 use App\Support\Mail\MailHealth;
+use App\Support\Mobile\MobileLayout;
 use App\Support\Monitors\AlertKinds;
+use App\Support\Push\TestPushes;
 use App\Support\Updates\PanelBackups;
 use App\Support\Updates\PanelUpdates;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
@@ -203,10 +205,12 @@ class WorkspaceSettingsController extends Controller
         return back();
     }
 
-    public function appearance(Workspace $workspace): Response
+    /** Settings › Appearance. A package can add to the page through its `workspace/settings/Appearance/end` slot. */
+    public function appearance(Request $request, Workspace $workspace): Response
     {
         return Inertia::render('workspace/settings/Appearance', [
             'workspace' => $workspace->toPageProps(),
+            ...app(Extensions::class)->pagePropsFor('workspace/settings/Appearance', $request, $workspace),
         ]);
     }
 
@@ -222,6 +226,8 @@ class WorkspaceSettingsController extends Controller
                 'getsAlerts' => in_array($membership->role ?? null, ['owner', 'admin'], true),
             ],
             'chatAccounts' => ChatAccountController::props($workspace, $request->user()),
+            // Sample alerts to try on a phone, in the ServerOS app with the phone layout on.
+            'pushTests' => MobileLayout::enabled($request->user()) ? TestPushes::for($workspace) : null,
             'mustVerifyEmail' => $request->user() instanceof MustVerifyEmail,
             'status' => $request->session()->get('status'),
             'deleteAccount' => [
